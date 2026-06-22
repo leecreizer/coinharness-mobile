@@ -64,11 +64,15 @@ function fit(X,y,ep=200,lr=0.3,l2=1e-3){let n=X.length,d=X[0].length,m=[],sd=[];
   for(let j=0;j<d;j++)w[j]-=lr*(gw[j]/n+l2*w[j]);b-=lr*gb/n;}
  return {w,b,m,sd};}
 function predict(mo,x){let z=mo.b;for(let j=0;j<x.length;j++)z+=mo.w[j]*((x[j]-mo.m[j])/mo.sd[j]);return sig(z);}
-async function fetchDaily(market,total=600){let out=[],to='',seen=new Set();
+async function fetchDaily(market,total=400){let out=[],to='',seen=new Set();
  while(out.length<total){let url=UP+'/candles/days?market='+market+'&count=200'+(to?'&to='+encodeURIComponent(to):'');
-  let raw=await (await fetch(url)).json();if(!raw.length||raw.error)break;let add=0;
+  let raw=null;
+  for(let att=0;att<5;att++){
+   try{let res=await fetch(url);if(res.status===429){await new Promise(r=>setTimeout(r,700*(att+1)));continue;}if(!res.ok)break;raw=await res.json();break;}
+   catch(e){await new Promise(r=>setTimeout(r,600*(att+1)));}}
+  if(!raw||!raw.length||raw.error)break;let add=0;
   for(let it of raw){let k=it.candle_date_time_utc;if(seen.has(k))continue;seen.add(k);out.push({t:k,o:+it.opening_price,h:+it.high_price,l:+it.low_price,c:+it.trade_price,v:+it.candle_acc_trade_volume});add++;}
-  to=raw[raw.length-1].candle_date_time_utc;if(raw.length<200||!add)break;await new Promise(r=>setTimeout(r,150));}
+  to=raw[raw.length-1].candle_date_time_utc;if(raw.length<200||!add)break;await new Promise(r=>setTimeout(r,250));}
  out.sort((a,b)=>a.t<b.t?-1:1);return out;}
 async function ticker(markets){let r=await(await fetch(UP+'/ticker?markets='+markets.join(','))).json();let o={};for(let x of r)o[x.market]=x.trade_price;return o;}
 async function fng(){try{let r=await(await fetch('https://api.alternative.me/fng/?limit=1')).json();let d=r.data[0];return d.value+' ('+d.value_classification+')';}catch(e){return null;}}
@@ -77,8 +81,8 @@ function norm(s){s=s.trim().toUpperCase();return s.startsWith('KRW-')?s:'KRW-'+s
 
 async function analyze(input){
  const market=norm(input);$('result').innerHTML='<div class="card mut">분석 중… 데이터 수신·모델 학습(몇 초)</div>';
- let cs;try{cs=await getDaily(market,600);}catch(e){$('result').innerHTML='<div class="card neg">데이터 수신 실패 (코인명 확인)</div>';return null;}
- if(cs.length<200){$('result').innerHTML='<div class="card neg">'+market+' 일봉 부족('+cs.length+'일) — 업비트 미상장이거나 신규</div>';return null;}
+ let cs;try{cs=await getDaily(market,400);}catch(e){cs=[];}
+ if(cs.length<200){$('result').innerHTML='<div class="card neg">데이터 수신 실패 — 업비트 요청 한도이거나 네트워크 문제일 수 있어요. 잠시 후 다시 시도하거나 코인명을 확인하세요. ('+market+', '+cs.length+'일)</div>';return null;}
  let X=[],y=[],H=5,fee=0.0005;for(let i=MINB;i<cs.length-H;i++){let x=feats(cs.slice(0,i+1));if(!x)continue;X.push(x);y.push(cs[i+H].c/cs[i].c-1>fee*2?1:0);}
  if(X.length<150){$('result').innerHTML='<div class="card neg">학습 데이터 부족</div>';return null;}
  let mo=fit(X,y),x=feats(cs),cl=cs.map(c=>c.c),c=cl[cl.length-1],s50=sma(cl,50),r=rsi(cl),a=atr(cs),ap=a/c,p=predict(mo,x);
@@ -121,11 +125,8 @@ async function pollWL(){let w=getWL();if(!w.length){renderWL();return;}
 const STABLE=new Set(['USDT','USDC','DAI','TUSD','BUSD','USDP','FDUSD','USDD']);
 const CC={};
 async function getDaily(m,n=400){if(CC[m]&&CC[m].length>=n)return CC[m];let c=await fetchDaily(m,n);if(c.length)CC[m]=c;return c;}
-async function topMarkets(n=12){
- let all=await(await fetch(UP+'/market/all')).json();
- let krw=all.filter(m=>m.market.startsWith('KRW-')&&!STABLE.has(m.market.split('-')[1])).map(m=>m.market);
- let vols=[];for(let i=0;i<krw.length;i+=100){let r=await(await fetch(UP+'/ticker?markets='+krw.slice(i,i+100).join(','))).json();for(let x of r)vols.push([x.market,+x.acc_trade_price_24h]);await new Promise(r=>setTimeout(r,120));}
- vols.sort((a,b)=>b[1]-a[1]);return vols.slice(0,n).map(v=>v[0]);}
+const MAJORS=['KRW-BTC','KRW-ETH','KRW-XRP','KRW-SOL','KRW-ADA','KRW-DOGE','KRW-AVAX','KRW-LINK','KRW-SUI','KRW-TRX','KRW-XLM','KRW-NEAR'];
+async function topMarkets(n=12){return MAJORS.slice(0,n);}
 function score(cs){if(cs.length<200)return null;let X=[],y=[],H=5,fee=0.0005;for(let i=MINB;i<cs.length-H;i++){let x=feats(cs.slice(0,i+1));if(!x)continue;X.push(x);y.push(cs[i+H].c/cs[i].c-1>fee*2?1:0);}if(X.length<150)return null;let mo=fit(X,y,150),x=feats(cs),cl=cs.map(c=>c.c),c=cl[cl.length-1],s50=sma(cl,50),p=predict(mo,x);return {c,p,gap:(c/s50-1)*100};}
 async function recommend(){
  const R=$('recoResult');R.innerHTML='<div class="card mut" id="recoMsg">상위 코인 스캔 준비 중…</div>';
